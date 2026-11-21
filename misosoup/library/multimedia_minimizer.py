@@ -1,4 +1,4 @@
-"""Find one smallest community viable across multiple media."""
+"""Find minimal communities viable across multiple media."""
 
 import logging
 import math
@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Mapping, Optional, Union
 
 import yaml
-from gurobipy import Env
+from gurobipy import Constr, Env
+from reframed.solvers.solution import Status
 from reframed.solvers.solver import Parameter
 
 from ..reframed.joint_solver import FluxBounds, JointSolver, MultimediaResult
@@ -75,7 +76,7 @@ def _load_media(source: MediaInput) -> Mapping[str, object]:
 
 
 class MultimediaMinimizer:
-    """Coordinate one joint minimum-cardinality search over named media."""
+    """Coordinate joint minimal-community searches over named media."""
 
     def __init__(
         self,
@@ -222,22 +223,45 @@ class MultimediaMinimizer:
 
         return normalized
 
-    def minimize(self) -> MultimediaResult:
-        """Minimize community size subject to growth in every medium.
+    def minimize(self) -> list[MultimediaResult]:
+        """
+        Enumerate minimal communities subject to growth in every medium.
 
         Returns
         -------
-        MultimediaResult
-            One shared species selection, per-medium fluxes, solver termination
-            status, and objective lower bound. A feasible incumbent may be
-            SUBOPTIMAL if optimization stops before proving minimum size.
+        list of MultimediaResult
+            Minimal species selections with per-medium fluxes. Search stops at
+            the first non-optimal solve and returns the results found so far.
 
         Raises
         ------
         RuntimeError
             If the minimizer's joint solver has already been closed.
         """
-        return self.joint_solver.solve()
+        solutions: list[MultimediaResult] = []
+        community_constraints: list[Constr] = []
+
+        try:
+            while True:
+                logging.info("Starting community search...")
+                solution = self.joint_solver.solve()
+
+                if solution.status != Status.OPTIMAL:
+                    logging.info("Solution status: %s", str(solution.status))
+                    break
+
+                logging.info("Community size: %i", solution.cardinality)
+                community_constraints.append(
+                    self.joint_solver.exclude_community(solution.community)
+                )
+                solutions.append(solution)
+
+        finally:
+            if community_constraints:
+                self.joint_solver.problem.remove(community_constraints)
+                self.joint_solver.problem.update()
+
+        return solutions
 
     def close(self) -> None:
         """Release the joint solver without closing the supplied community."""

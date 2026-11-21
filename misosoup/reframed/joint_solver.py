@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Optional, cast
 
 import numpy as np
-from gurobipy import GRB, Env, GurobiError, MVar, Model, Var
+from gurobipy import GRB, Constr, Env, GurobiError, MVar, Model, Var, quicksum
 from numpy.typing import NDArray
 from reframed import CBModel
 from reframed.solvers.gurobi_solver import status_mapping
@@ -326,6 +326,29 @@ class JointSolver:
                 * self._binary_variables[reaction_owners],
                 name=f"growth_{medium_index}",
             )
+
+    def exclude_community(self, community: tuple[str, ...]) -> Constr:
+        """
+        Exclude a selected community from subsequent solves.
+
+        Parameters
+        ----------
+        community : tuple of str
+            Selected organism IDs from a joint solution.
+
+        Returns
+        -------
+        Constr
+            Added constraint, which can be removed after enumeration.
+        """
+        variables: list[Var] = self._binary_variables.tolist()
+        selected = [
+            variable
+            for organism, variable in zip(self._organism_ids, variables)
+            if organism in community
+        ]
+
+        return self.problem.addConstr(quicksum(selected) <= len(selected) - 1)
 
     def solve(self) -> MultimediaResult:
         """
