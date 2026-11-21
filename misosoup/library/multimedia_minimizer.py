@@ -223,15 +223,18 @@ class MultimediaMinimizer:
 
         return normalized
 
-    def minimize(self) -> list[MultimediaResult]:
+    def minimize(self) -> tuple[list[MultimediaResult], Status]:
         """
         Enumerate minimal communities subject to growth in every medium.
 
         Returns
         -------
-        list of MultimediaResult
+        solutions : list of MultimediaResult
             Minimal species selections with per-medium fluxes. Search stops at
             the first non-optimal solve and returns the results found so far.
+        status : Status
+            Final solve status. INFEASIBLE indicates complete enumeration.
+            Other statuses indicate that completeness was not established.
 
         Raises
         ------
@@ -261,7 +264,7 @@ class MultimediaMinimizer:
                 self.joint_solver.problem.remove(community_constraints)
                 self.joint_solver.problem.update()
 
-        return solutions
+        return solutions, solution.status
 
     def close(self) -> None:
         """Release the joint solver without closing the supplied community."""
