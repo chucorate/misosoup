@@ -69,12 +69,14 @@ class LayeredCommunity(Community):
         if env is None:
             env = self.default_environment
 
+        self.env = env
+
         self.suffix = suffix
         self._ext_met_exchange_map: dict[str, str] = (
             _exchange_map if _exchange_map is not None else {}
         )
 
-        self.solver = GurobiEnvSolver(model=self.merged_model, env=env, params=params)
+        self.solver = GurobiEnvSolver(model=self.merged_model, env=self.env, params=params)
         self.has_binary_variables = False
 
     def merge_models(self) -> CBModel:

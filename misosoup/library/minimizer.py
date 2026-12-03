@@ -142,6 +142,7 @@ class Minimizer:
             community = LayeredCommunity(
                 f"{selected_names}",
                 selected_models,
+                env=self.community.env,
                 params=self.community.solver.params,
                 _exchange_map=self.community._ext_met_exchange_map,
             )

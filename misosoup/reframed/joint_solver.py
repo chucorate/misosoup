@@ -125,7 +125,7 @@ class JointSolver:
         parameters.update(params or {})
 
         self._solver = GurobiEnvSolver(
-            env=env if env is not None else community.default_environment,
+            env=env if env is not None else community.env,
             params=parameters,
         )
         self.problem: Model = self._solver.problem
