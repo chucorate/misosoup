@@ -223,7 +223,7 @@ class MultimediaMinimizer:
 
         return normalized
 
-    def minimize(self) -> tuple[list[MultimediaResult], Status]:
+    def minimize(self) -> tuple[list[MultimediaResult], MultimediaResult]:
         """
         Enumerate minimal communities subject to growth in every medium.
 
@@ -232,9 +232,11 @@ class MultimediaMinimizer:
         solutions : list of MultimediaResult
             Minimal species selections with per-medium fluxes. Search stops at
             the first non-optimal solve and returns the results found so far.
-        status : Status
-            Final solve status. INFEASIBLE indicates complete enumeration.
-            Other statuses indicate that completeness was not established.
+        final : MultimediaResult
+            Result of the solve that stopped the search, excluded from solutions.
+            Its solver call status INFEASIBLE indicates complete enumeration.
+            Other statuses indicate that completeness was not established, and a
+            SUBOPTIMAL incumbent keeps its community and fluxes for inspection.
 
         Raises
         ------
@@ -249,11 +251,13 @@ class MultimediaMinimizer:
                 logging.info("Starting community search...")
                 solution = self.joint_solver.solve()
 
-                if solution.status != Status.OPTIMAL:
-                    logging.info("Solution status: %s", str(solution.status))
+                if solution.solver_call.status != Status.OPTIMAL:
+                    logging.info(
+                        "Solution status: %s", str(solution.solver_call.status)
+                    )
                     break
 
-                logging.info("Community size: %i", solution.cardinality)
+                logging.info("Community size: %i", solution.solver_call.cardinality)
                 community_constraints.append(
                     self.joint_solver.exclude_community(solution.community)
                 )
@@ -264,7 +268,7 @@ class MultimediaMinimizer:
                 self.joint_solver.problem.remove(community_constraints)
                 self.joint_solver.problem.update()
 
-        return solutions, solution.status
+        return solutions, solution
 
     def close(self) -> None:
         """Release the joint solver without closing the supplied community."""

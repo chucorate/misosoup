@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Optional, cast
 
 import numpy as np
@@ -22,31 +23,110 @@ GrowthThresholds = dict[str, dict[str, float]]
 
 
 @dataclass(frozen=True)
+class SolverCall:
+    """
+    Measure one optimization of a multimedia community search.
+
+    Attributes
+    ----------
+    status : Status
+        Optimization outcome. An incumbent without proven optimality is SUBOPTIMAL.
+        A complete search ends with one INFEASIBLE call after the calls that
+        return communities.
+    solver_status : int
+        Original Gurobi termination code, including limits and interruptions.
+    cardinality : int or None
+        Size of the returned community, or None when no community was found.
+    objective_bound : float or None
+        Gurobi's lower bound on the minimum community size, when available.
+    seconds : float
+        Wall time of the call, including flux extraction.
+    runtime : float
+        Gurobi's optimization time in seconds.
+    work : float
+        Gurobi's deterministic work units.
+    node_count : int
+        Explored branch-and-bound nodes.
+    iteration_count : int
+        Simplex iterations.
+    """
+
+    status: Status
+    solver_status: int
+    cardinality: Optional[int]
+    objective_bound: Optional[float]
+    seconds: float
+    runtime: float
+    work: float
+    node_count: int
+    iteration_count: int
+
+    @classmethod
+    def from_solve(
+        cls,
+        problem: Model,
+        status: Status,
+        cardinality: Optional[int],
+        objective_bound: Optional[float],
+        seconds: float,
+    ) -> "SolverCall":
+        """
+        Read the measurements of the model's last optimization.
+
+        Parameters
+        ----------
+        problem : Model
+            Gurobi model of the joint search, just after the optimization.
+        status : Status
+            Outcome assigned to the returned selection.
+        cardinality : int or None
+            Size of the returned community, or None when no community was found.
+        objective_bound : float or None
+            Gurobi's lower bound on the minimum community size, when available.
+        seconds : float
+            Wall time of the call.
+
+        Returns
+        -------
+        SolverCall
+            Outcome and Gurobi measurements of the optimization.
+
+        Notes
+        -----
+        Gurobi's attributes describe the last optimization, so they must be read
+        before the next exclusion constraint is added and the model is solved again.
+        """
+        return cls(
+            status=status,
+            solver_status=int(problem.Status),
+            cardinality=cardinality,
+            objective_bound=objective_bound,
+            seconds=seconds,
+            runtime=problem.Runtime,
+            work=problem.Work,
+            node_count=int(problem.NodeCount),
+            iteration_count=int(problem.IterCount),
+        )
+
+
+@dataclass(frozen=True)
 class MultimediaResult:
     """Result of selecting a community viable in every supplied medium.
 
     Attributes
     ----------
-    status : Status
-        Optimization outcome; an incumbent without proven optimality is SUBOPTIMAL.
-    solver_status : int
-        Original Gurobi termination code, including limits and interruptions.
     community : tuple of str
         Selected organism IDs, empty when no feasible solution was found.
-    cardinality : int or None
-        Number of selected organisms, or None when no solution was found.
     fluxes : dict
         Fluxes keyed by medium ID, then original merged reaction ID.
-    objective_bound : float or None
-        Solver's lower bound on the minimum community size, when available.
+    solver_call : SolverCall
+        Outcome, community size, objective bound, and measurements of the
+        optimization.
     """
 
-    status: Status
-    solver_status: int
     community: tuple[str, ...]
-    cardinality: Optional[int]
     fluxes: dict[str, dict[str, float]]
-    objective_bound: Optional[float]
+    solver_call: SolverCall
 
 
 def _sparse_stoichiometry_matrix(model: CBModel, reaction_ids: tuple[str, ...]) -> csr_matrix:
@@ -357,9 +437,10 @@ class JointSolver:
         Returns
         -------
         MultimediaResult
-            Selected organisms, per-medium fluxes, termination status, and the
-            objective lower bound. An incumbent without proven optimality is
-            SUBOPTIMAL; no incumbent yields an empty community tuple and fluxes.
+            Selected organisms, per-medium fluxes, and the solver call with the
+            termination status, community size, objective lower bound, and Gurobi
+            measurements. An incumbent without proven optimality is SUBOPTIMAL.
+            Without an incumbent, the community tuple and fluxes are empty.
 
         Raises
         ------
@@ -369,6 +450,7 @@ class JointSolver:
         if self._closed:
             raise RuntimeError("The joint solver is closed.")
 
+        call_started = perf_counter()
         self.problem.optimize()
         solver_status = int(self.problem.Status)
 
@@ -378,14 +460,14 @@ class JointSolver:
             objective_bound = None
 
         if not self.problem.SolCount:
-            return MultimediaResult(
+            solver_call = SolverCall.from_solve(
+                self.problem,
                 status=status_mapping.get(solver_status, Status.UNKNOWN),
-                solver_status=solver_status,
-                community=(),
                 cardinality=None,
-                fluxes={},
                 objective_bound=objective_bound,
+                seconds=perf_counter() - call_started,
             )
+            return MultimediaResult(community=(), fluxes={}, solver_call=solver_call)
 
         selected_organisms = tuple(
             organism
@@ -405,13 +487,15 @@ class JointSolver:
             for medium, variables in self._flux_variables.items()
         }
 
-        return MultimediaResult(
+        solver_call = SolverCall.from_solve(
+            self.problem,
             status=status,
-            solver_status=solver_status,
-            community=selected_organisms,
             cardinality=len(selected_organisms),
-            fluxes=fluxes,
             objective_bound=objective_bound,
+            seconds=perf_counter() - call_started,
+        )
+        return MultimediaResult(
+            community=selected_organisms, fluxes=fluxes, solver_call=solver_call
         )
 
     def close(self) -> None:
