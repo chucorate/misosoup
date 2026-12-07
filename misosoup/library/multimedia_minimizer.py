@@ -2,6 +2,7 @@
 
 import logging
 import math
+from dataclasses import asdict, replace
 from numbers import Real
 from pathlib import Path
 from typing import Mapping, Optional, Union
@@ -11,7 +12,12 @@ from gurobipy import Constr, Env
 from reframed.solvers.solution import Status
 from reframed.solvers.solver import Parameter
 
-from ..reframed.joint_solver import FluxBounds, JointSolver, MultimediaResult
+from ..reframed.joint_solver import (
+    FluxBounds,
+    JointSolver,
+    MultimediaResult,
+    SolverCall,
+)
 from ..reframed.layered_community import LayeredCommunity
 
 RawBound = Union[float, list[float], tuple[float, float]]
@@ -86,6 +92,7 @@ class MultimediaMinimizer:
         growth_overrides: Optional[Mapping[str, Mapping[str, float]]] = None,
         env: Optional[Env] = None,
         params: Optional[Mapping[Parameter, float]] = None,
+        cache_file: Optional[Union[str, Path]] = None,
     ) -> None:
         """Load conditions and construct an independent joint solver.
 
@@ -107,6 +114,11 @@ class MultimediaMinimizer:
             Gurobi environment for the new joint solver.
         params : Mapping, optional
             Solver parameters overriding the community's solver parameters.
+        cache_file : str or Path, optional
+            YAML file recording the search progress. Each community found is
+            saved with its solver measurements but without fluxes. An existing
+            file is restored when the search starts, so an interrupted search
+            continues where it stopped.
 
         Raises
         ------
@@ -126,6 +138,7 @@ class MultimediaMinimizer:
         self.minimal_growth = _growth_threshold(minimal_growth, "minimal_growth")
         self.media = self._normalize_media(_load_media(media))
         self.growth_thresholds = self._normalize_growth(growth_overrides or {})
+        self.cache_file = None if cache_file is None else Path(cache_file)
         self.joint_solver = JointSolver(
             community, self.media, self.growth_thresholds, env=env, params=params  # type: ignore
         ) 
@@ -241,12 +254,33 @@ class MultimediaMinimizer:
         Raises
         ------
         RuntimeError
-            If the minimizer's joint solver has already been closed.
+            If the minimizer's joint solver has already been closed, or if a
+            cached community no longer satisfies the growth requirements.
+        ValueError
+            If the cache file describes different organisms, media, or growth
+            thresholds.
+
+        Notes
+        -----
+        With a cache file, the communities it records are restored first, in the
+        order they were found. Their fluxes are recomputed with the selection
+        fixed, so they are feasible but can differ from those of the interrupted
+        search. The cache is kept after the search.
         """
         solutions: list[MultimediaResult] = []
         community_constraints: list[Constr] = []
 
         try:
+            if self.cache_file is not None:
+                solutions = self._restore_cache()
+
+                # Cached communities are excluded only after their fluxes are known
+                community_constraints.extend(
+                    self.joint_solver.exclude_community(solution.community)
+                    for solution in solutions
+                )
+                self._save_cache(solutions)
+
             while True:
                 logging.info("Starting community search...")
                 solution = self.joint_solver.solve()
@@ -257,11 +291,18 @@ class MultimediaMinimizer:
                     )
                     break
 
-                logging.info("Community size: %i", solution.solver_call.cardinality)
+                logging.info(
+                    "Community size: %i, members: %s",
+                    solution.solver_call.cardinality,
+                    ", ".join(solution.community),
+                )
                 community_constraints.append(
                     self.joint_solver.exclude_community(solution.community)
                 )
                 solutions.append(solution)
+
+                if self.cache_file is not None:
+                    self._save_cache(solutions)
 
         finally:
             if community_constraints:
@@ -269,6 +310,86 @@ class MultimediaMinimizer:
                 self.joint_solver.problem.update()
 
         return solutions, solution
+
+    def _cache_problem(self) -> dict[str, object]:
+        """Describe the search so that a cache from another problem is rejected."""
+        return {
+            "organisms": list(self.community.organisms),
+            "media": {
+                medium: {reaction: list(bounds) for reaction, bounds in entries.items()}
+                for medium, entries in self.media.items()
+            },
+            "growth_thresholds": self.growth_thresholds,
+        }
+
+    def _restore_cache(self) -> list[MultimediaResult]:
+        """Recompute the fluxes of every community recorded in the cache file."""
+        assert self.cache_file is not None
+        if not self.cache_file.exists():
+            return []
+
+        cache = yaml.safe_load(self.cache_file.read_text(encoding="utf-8"))
+        if cache["problem"] != self._cache_problem():
+            raise ValueError(
+                f"The cache file {self.cache_file} describes a different problem."
+            )
+
+        entries = cache["communities"]
+        logging.info(
+            "Restoring %i communities from cache file: %s",
+            len(entries),
+            self.cache_file,
+        )
+
+        restored: list[MultimediaResult] = []
+        for step, entry in enumerate(entries, start=1):
+            community = tuple(entry["community"])
+            logging.info(
+                "Recomputing fluxes of cached community %i/%i: %s",
+                step,
+                len(entries),
+                ", ".join(community),
+            )
+            result = self.joint_solver.solve_selection(community)
+
+            status = result.solver_call.status
+            if status != Status.OPTIMAL:
+                raise RuntimeError(
+                    f"Cached community {community} is {status.name} in this problem."
+                )
+
+            recorded = entry["solver_call"]
+            solver_call = SolverCall(
+                **{**recorded, "status": Status[recorded["status"]]}
+            )
+            restored.append(replace(result, solver_call=solver_call))
+
+        logging.info("Cache restored, continuing community search...")
+        return restored
+
+    def _save_cache(self, solutions: list[MultimediaResult]) -> None:
+        """Record the communities found so far, without their fluxes."""
+        assert self.cache_file is not None
+        cache = {
+            "problem": self._cache_problem(),
+            "communities": [
+                {
+                    "community": list(solution.community),
+                    "solver_call": {
+                        **asdict(solution.solver_call),
+                        "status": solution.solver_call.status.name,
+                    },
+                }
+                for solution in solutions
+            ],
+        }
+
+        # Replacing a complete temporary file keeps an interruption
+        # from leaving a truncated cache
+        self.cache_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.cache_file.with_name(f"{self.cache_file.name}.tmp")
+        temporary.write_text(yaml.safe_dump(cache, sort_keys=False), encoding="utf-8")
+        temporary.replace(self.cache_file)
 
     def close(self) -> None:
         """Release the joint solver without closing the supplied community."""

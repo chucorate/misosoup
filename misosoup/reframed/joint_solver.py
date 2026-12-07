@@ -430,6 +430,60 @@ class JointSolver:
 
         return self.problem.addConstr(quicksum(selected) <= len(selected) - 1)
 
+    def solve_selection(self, community: tuple[str, ...]) -> MultimediaResult:
+        """
+        Compute fluxes for a fixed community in every medium.
+
+        Parameters
+        ----------
+        community : tuple of str
+            Organism IDs that are selected. Every other organism is absent.
+
+        Returns
+        -------
+        MultimediaResult
+            Result of the optimization with the selection fixed. Its status is
+            OPTIMAL when the community satisfies every growth requirement and
+            INFEASIBLE when it does not.
+
+        Raises
+        ------
+        ValueError
+            If the community names an organism outside the joint problem.
+        RuntimeError
+            If the joint solver has already been closed.
+
+        Notes
+        -----
+        The selection is fixed through the bounds of the binary variables, which
+        are restored afterwards. Exclusion constraints already in the model still
+        apply, so a community must be solved before it is excluded.
+        """
+        unknown = set(community) - set(self._organism_ids)
+        if unknown:
+            raise ValueError(f"Unknown organisms in the community: {sorted(unknown)}")
+
+        if self._closed:
+            raise RuntimeError("The joint solver is closed.")
+
+        variables: list[Var] = self._binary_variables.tolist()
+        bounds = [(variable.LB, variable.UB) for variable in variables]
+
+        try:
+            for organism, variable in zip(self._organism_ids, variables):
+                value = 1.0 if organism in community else 0.0
+                variable.LB = value
+                variable.UB = value
+
+            return self.solve()
+
+        finally:
+            for variable, (lower, upper) in zip(variables, bounds):
+                variable.LB = lower
+                variable.UB = upper
+
+            self.problem.update()
+
     def solve(self) -> MultimediaResult:
         """
         Minimize shared community size and return any available incumbent.
