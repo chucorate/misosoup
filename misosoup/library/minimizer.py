@@ -94,183 +94,193 @@ class Minimizer:
     def minimize(self):
         """Minimize community."""
         i = len(self.community_constraints)
-        while True:
-            if self.cache_file:
-                self._dump_constraints_to_cache()
+        try:
+            while True:
+                if self.cache_file:
+                    self._dump_constraints_to_cache()
 
-            logging.info("------------")
-            logging.info("Starting community search...")
+                logging.info("------------")
+                logging.info("Starting community search...")
 
-            solution = self._minimize_community()
+                solution = self._minimize_community()
 
-            if solution.status != Status.OPTIMAL:
-                logging.info("Solution status: %s", str(solution.status))
-                break
-
-            # get community members
-            selected_names = [
-                k[2:]
-                for k in self._community_objective.keys()
-                if solution.values[k] > 0.5
-            ]
-
-            # create dictionaries for selected and not selected community members
-            # these need to be dictionaries instead of sets to be used as constraints in reframed
-            selected = {
-                k: 1
-                for k in self._community_objective.keys()
-                if solution.values[k] > 0.5
-            }
-            not_selected = {
-                k: 1
-                for k in self._community_objective.keys()
-                if solution.values[k] < 0.5
-            }
-
-            logging.info("Community size: %i", len(selected))
-            logging.info(
-                "Community growth: %f",
-                solution.values[self.community.merged_model.biomass_reaction],
-            )
-
-            # build community model
-            selected_models = [
-                model
-                for org_id, model in self.community.organisms.items()
-                if org_id in selected_names
-            ]
-            community = LayeredCommunity(
-                f"{selected_names}",
-                selected_models,
-                env=self.community.env,
-                params=self.community.solver.params,
-                _exchange_map=self.community._ext_met_exchange_map,
-            )
-
-            community.setup_growth_requirement(self.minimal_growth)
-            community.setup_medium(self.medium)
-
-            if self.parsimony or self.parsimony_only:
-                logging.info("Setup parsimony variables.")
-                community.setup_parsimony()
-
-            objective_value = 0
-            community_solution = {}
-
-            if self.objective:
-                logging.info("Starting objective optimization.")
-                objective_solution = community.objective_optimization(
-                    self.objective,
-                    self._get_values,
-                )
-
-                # check objective solution
-                if not self._check_solution(objective_solution):
-                    logging.warning("Unable to optimize objective.")
-                    logging.info("Community Inconsistent: %s", str(selected_names))
-                    logging.debug("Add knowlege constraint.")
-                    self._add_knowledge_constraint(not_selected)
-                    continue
-
-                # compute objective value
-                for k, v in self.objective.items():
-                    if k in objective_solution.values:
-                        objective_value += v * objective_solution.values[k]
-
-                # retain solution
-                community_solution = _get_dict(
-                    objective_solution,
-                    self._get_values,
-                )
-
-            if self.parsimony and objective_value:
-                logging.info("Starting parsimony optimization.")
-                parsimony_solution = community.parsimony_optimization(
-                    self.objective,
-                    objective_value - self.parsimony_tolerance,
-                    self._get_values,
-                )
-
-                # check parsimony solution
-                if not self._check_solution(parsimony_solution):
-                    logging.warning("Unable to minimize fluxes.")
-                    logging.info("Community Inconsistent: %s", str(selected_names))
-                    logging.debug("Add knowlege constraint.")
-                    self._add_knowledge_constraint(not_selected)
-                    continue
-
-                community_solution = _get_dict(
-                    parsimony_solution,
-                    self._get_values,
-                )
-
-            if self.parsimony_only:
-                logging.info("Starting parsimony only optimization.")
-                parsimony_only_solution = community.parsimony_optimization(
-                    self.objective,
-                    0,
-                    self._get_values,
-                )
-
-                # check parsimony solution
-                if not self._check_solution(parsimony_only_solution):
-                    logging.warning("Unable to minimize fluxes.")
-                    logging.info("Community Inconsistent: %s", str(selected_names))
-                    logging.debug("Add knowlege constraint.")
-                    self._add_knowledge_constraint(not_selected)
-                    continue
-
-                community_solution = _get_dict(
-                    parsimony_only_solution,
-                    self._get_values,
-                )
-
-            self.community.solver.add_constraint(
-                f"c_{i}", selected, "<", len(selected) - 1
-            )
-            self.community.solver.update()
-            self.community_constraints[f"c_{i}"] = selected
-
-            # stop community search if we have reached the desired maximal community size
-            # this can result in missing solutions as we might find larger communities first
-            if self.community_size and len(selected) > self.community_size:
-                break
-
-            # we need to check if there is a solution that contains this community
-            # and replace it with the current solution if it has less members
-            superset_index = -1
-            selected_set = set(selected.keys())
-            for i, s in enumerate(self.solutions):
-                if set(s["community"].keys()).issuperset(selected_set):
-                    logging.info(
-                        "Found superset solution for community: %s",
-                        str(s["community"].keys()),
-                    )
-                    superset_index = i
+                if solution.status != Status.OPTIMAL:
+                    logging.info("Solution status: %s", str(solution.status))
                     break
 
-            if superset_index >= 0:
-                logging.info("Replace solution with community: %s", str(selected_names))
-                self.solutions[superset_index] = {
-                    "community": selected,
-                    "solution": community_solution,
+                # get community members
+                selected_names = [
+                    k[2:]
+                    for k in self._community_objective.keys()
+                    if solution.values[k] > 0.5
+                ]
+
+                # create dictionaries for selected and not selected community members
+                # these need to be dictionaries instead of sets to be used as constraints in reframed
+                selected = {
+                    k: 1
+                    for k in self._community_objective.keys()
+                    if solution.values[k] > 0.5
                 }
-            else:
-                logging.info("Retain solution for community: %s", str(selected_names))
-                self.solutions.append(
-                    {"community": selected, "solution": community_solution}
+                not_selected = {
+                    k: 1
+                    for k in self._community_objective.keys()
+                    if solution.values[k] < 0.5
+                }
+
+                logging.info("Community size: %i", len(selected))
+                logging.info(
+                    "Community growth: %f",
+                    solution.values[self.community.merged_model.biomass_reaction],
                 )
 
-            i += 1
+                # build community model
+                selected_models = [
+                    model
+                    for org_id, model in self.community.organisms.items()
+                    if org_id in selected_names
+                ]
+                community = LayeredCommunity(
+                    f"{selected_names}",
+                    selected_models,
+                    env=self.community.env,
+                    params=self.community.solver.params,
+                    _exchange_map=self.community._ext_met_exchange_map,
+                )
 
-        if self.cache_file:
-            self._dump_constraints_to_cache()
+                community.setup_growth_requirement(self.minimal_growth)
+                community.setup_medium(self.medium)
 
-        for constraint in self.knowledge_constraints.values():
-            self.community.solver.remove_constraint(constraint)
+                if self.parsimony or self.parsimony_only:
+                    logging.info("Setup parsimony variables.")
+                    community.setup_parsimony()
 
-        for constraint in self.community_constraints.values():
-            self.community.solver.remove_constraint(constraint)
+                objective_value = 0
+                community_solution = {}
+
+                if self.objective:
+                    logging.info("Starting objective optimization.")
+                    objective_solution = community.objective_optimization(
+                        self.objective,
+                        self._get_values,
+                    )
+
+                    # check objective solution
+                    if not self._check_solution(objective_solution):
+                        logging.warning("Unable to optimize objective.")
+                        logging.info("Community Inconsistent: %s", str(selected_names))
+                        logging.debug("Add knowlege constraint.")
+                        self._add_knowledge_constraint(not_selected)
+                        continue
+
+                    # compute objective value
+                    for k, v in self.objective.items():
+                        if k in objective_solution.values:
+                            objective_value += v * objective_solution.values[k]
+
+                    # retain solution
+                    community_solution = _get_dict(
+                        objective_solution,
+                        self._get_values,
+                    )
+
+                if self.parsimony and objective_value:
+                    logging.info("Starting parsimony optimization.")
+                    parsimony_solution = community.parsimony_optimization(
+                        self.objective,
+                        objective_value - self.parsimony_tolerance,
+                        self._get_values,
+                    )
+
+                    # check parsimony solution
+                    if not self._check_solution(parsimony_solution):
+                        logging.warning("Unable to minimize fluxes.")
+                        logging.info("Community Inconsistent: %s", str(selected_names))
+                        logging.debug("Add knowlege constraint.")
+                        self._add_knowledge_constraint(not_selected)
+                        continue
+
+                    community_solution = _get_dict(
+                        parsimony_solution,
+                        self._get_values,
+                    )
+
+                if self.parsimony_only:
+                    logging.info("Starting parsimony only optimization.")
+                    parsimony_only_solution = community.parsimony_optimization(
+                        self.objective,
+                        0,
+                        self._get_values,
+                    )
+
+                    # check parsimony solution
+                    if not self._check_solution(parsimony_only_solution):
+                        logging.warning("Unable to minimize fluxes.")
+                        logging.info("Community Inconsistent: %s", str(selected_names))
+                        logging.debug("Add knowlege constraint.")
+                        self._add_knowledge_constraint(not_selected)
+                        continue
+
+                    community_solution = _get_dict(
+                        parsimony_only_solution,
+                        self._get_values,
+                    )
+
+                self.community.solver.add_constraint(
+                    f"c_{i}", selected, "<", len(selected) - 1
+                )
+                self.community.solver.update()
+                self.community_constraints[f"c_{i}"] = selected
+
+                # stop community search if we have reached the desired maximal community size
+                # this can result in missing solutions as we might find larger communities first
+                if self.community_size and len(selected) > self.community_size:
+                    break
+
+                # we need to check if there is a solution that contains this community
+                # and replace it with the current solution if it has less members
+                # the index must not reuse i, which numbers the cuts: a repeated cut name
+                # would overwrite its record and leave the earlier cut unremovable
+                superset_index = -1
+                selected_set = set(selected.keys())
+                for index, s in enumerate(self.solutions):
+                    if set(s["community"].keys()).issuperset(selected_set):
+                        logging.info(
+                            "Found superset solution for community: %s",
+                            str(s["community"].keys()),
+                        )
+                        superset_index = index
+                        break
+
+                if superset_index >= 0:
+                    logging.info(
+                        "Replace solution with community: %s", str(selected_names)
+                    )
+                    self.solutions[superset_index] = {
+                        "community": selected,
+                        "solution": community_solution,
+                    }
+                else:
+                    logging.info(
+                        "Retain solution for community: %s", str(selected_names)
+                    )
+                    self.solutions.append(
+                        {"community": selected, "solution": community_solution}
+                    )
+
+                i += 1
+
+            if self.cache_file:
+                self._dump_constraints_to_cache()
+        finally:
+            # Cuts left in the shared solver would exclude communities from later
+            # searches, so removal must also run on errors
+            self.community.solver.update()
+            for name in self.knowledge_constraints:
+                self.community.solver.remove_constraint(name)
+
+            for name in self.community_constraints:
+                self.community.solver.remove_constraint(name)
 
         return self.solutions
 
