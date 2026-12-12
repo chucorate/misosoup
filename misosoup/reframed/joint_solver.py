@@ -1,5 +1,7 @@
 """Joint community optimization with shared species selection across media."""
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass
 from time import perf_counter
@@ -406,6 +408,54 @@ class JointSolver:
                 * self._binary_variables[reaction_owners],
                 name=f"growth_{medium_index}",
             )
+
+    def problem_hash(self) -> str:
+        """
+        Hash the optimization problem and the solver tolerances.
+
+        Returns
+        -------
+        str
+            SHA-256 hexadecimal digest, stable across processes.
+
+        Notes
+        -----
+        Variable and constraint names are excluded, and reordering
+        organisms or reactions changes the hash even when the problem
+        is equivalent.
+        """
+        tolerances = ("MIPGap", "MIPGapAbs", "FeasibilityTol", "IntFeasTol", "OptimalityTol")
+        variables = self.problem.getVars()
+        constraints = self.problem.getConstrs()
+
+        # Fixed dtypes keep the bytes independent of the platform and matrix size
+        matrix = self.problem.getA().tocsr()
+        matrix.sort_indices()
+        arrays = [
+            matrix.indptr.astype(np.int64),
+            matrix.indices.astype(np.int64),
+            matrix.data.astype(np.float64),
+            np.asarray(self.problem.getAttr("LB", variables), dtype=np.float64),
+            np.asarray(self.problem.getAttr("UB", variables), dtype=np.float64),
+            np.asarray(self.problem.getAttr("Obj", variables), dtype=np.float64),
+            np.asarray(self.problem.getAttr("RHS", constraints), dtype=np.float64),
+        ]
+
+        # The shape fixes every array length, so their concatenation is unambiguous
+        description = {
+            "shape": list(matrix.shape),
+            "variable_types": "".join(self.problem.getAttr("VType", variables)),
+            "senses": "".join(self.problem.getAttr("Sense", constraints)),
+            "model_sense": self.problem.ModelSense,
+            "objective_constant": self.problem.ObjCon,
+            "tolerances": {name: self.problem.getParamInfo(name)[2] for name in tolerances},
+        }
+
+        digest = hashlib.sha256(json.dumps(description).encode("utf-8"))
+        for array in arrays:
+            digest.update(array.tobytes())
+
+        return digest.hexdigest()
 
     def exclude_community(self, community: tuple[str, ...]) -> Constr:
         """

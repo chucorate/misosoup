@@ -118,7 +118,8 @@ class MultimediaMinimizer:
             YAML file recording the search progress. Each community found is
             saved with its solver measurements but without fluxes. An existing
             file is restored when the search starts, so an interrupted search
-            continues where it stopped.
+            continues where it stopped. The file must describe the same
+            optimization problem and solver tolerances.
 
         Raises
         ------
@@ -141,7 +142,10 @@ class MultimediaMinimizer:
         self.cache_file = None if cache_file is None else Path(cache_file)
         self.joint_solver = JointSolver(
             community, self.media, self.growth_thresholds, env=env, params=params  # type: ignore
-        ) 
+        )
+
+        # Taken before minimize adds exclusion constraints to the problem
+        self._problem_hash = self.joint_solver.problem_hash()
 
     def _normalize_media(
         self, media: Mapping[str, object]
@@ -257,8 +261,8 @@ class MultimediaMinimizer:
             If the minimizer's joint solver has already been closed, or if a
             cached community no longer satisfies the growth requirements.
         ValueError
-            If the cache file describes different organisms, media, or growth
-            thresholds.
+            If the cache file describes different organisms, media, growth
+            thresholds, or network stoichiometry and bounds.
 
         Notes
         -----
@@ -320,6 +324,7 @@ class MultimediaMinimizer:
                 for medium, entries in self.media.items()
             },
             "growth_thresholds": self.growth_thresholds,
+            "problem_hash": self._problem_hash,
         }
 
     def _restore_cache(self) -> list[MultimediaResult]:
